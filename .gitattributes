@@ -1,0 +1,4 @@
+mvnw text eol=lf
+mvnw.cmd text eol=crlf
+*.java text eol=lf
+*.py text eol=lf

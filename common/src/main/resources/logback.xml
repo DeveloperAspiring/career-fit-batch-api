@@ -1,0 +1,4 @@
+<configuration>
+    <!-- The one-shot launcher emits only an allowlisted process outcome. -->
+    <root level="OFF"/>
+</configuration>

@@ -94,5 +94,76 @@ class WatchJobTest {
         assertThat(db.queryForObject("SELECT state FROM dart_report WHERE receipt_no=?",String.class,R1)).isEqualTo("WITHDRAWN");
         assertThat(db.queryForObject("SELECT state FROM dart_collection_batch ORDER BY id DESC LIMIT 1",String.class))
                 .isEqualTo("PARTIAL");
+
+        // LISTED discovers Y/K/N in one query and leaves the third document pending across cycles.
+        env.remove("DART_CORP_CODE");
+        env.put("DART_UNIVERSE","LISTED");
+        env.put("DART_WATCH_FROM","2026-01-02");
+        env.put("DART_CALL_BUDGET","4");
+        var market=WatchJob.Config.parse(env);
+        var sample=MarketTest.listed();
+        for (int cycle=0;cycle<3;cycle++) {
+            sample.calls.clear();
+            var client=new OpenDartClient(sample,ignored->{},market.budget());
+            ListedFeed.cycle(market,client,clock);
+            assertThat(sample.calls).hasSize(4-cycle);
+            assertThat(sample.calls).doesNotContain("registry",MarketTest.receipt(14));
+            assertThat(db.queryForObject("SELECT COUNT(*) FROM dart_collection_batch WHERE state='RUNNING'",Integer.class))
+                    .isEqualTo(cycle==0?1:0);
+        }
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM dart_report WHERE corp_code IN ('00000111','00000112','00000113') AND state='VALID'",Integer.class)).isEqualTo(3);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM dart_collection_item WHERE corp_code='00000112' AND state='ACQUIRED'",Integer.class)).isOne();
+        env.put("DART_UNIVERSE","SINGLE");
+        env.put("DART_CORP_CODE","00000112");
+        assertThat(new WatchCatalog(db,WatchJob.Config.parse(env)).lastDate()).isNull();
+        env.remove("DART_CORP_CODE");
+        env.put("DART_UNIVERSE","LISTED");
+        sample.replies.put("page1",page(1,100,1,MarketTest.row("K",15,"000015")));
+        env.put("DART_CALL_BUDGET","10");
+        var retryConfig=WatchJob.Config.parse(env);
+        for (int cycle=0;cycle<3;cycle++) {
+            // A missing archive gets a bounded number of retries. Expire the delay in this disposable DB.
+            db.update("UPDATE dart_collection_item SET next_retry_at=UTC_TIMESTAMP(6) WHERE corp_code='00000115'");
+            ListedFeed.cycle(retryConfig,new OpenDartClient(sample,ignored->{},10),clock);
+        }
+        assertThat(db.queryForObject("SELECT state FROM dart_collection_item WHERE corp_code='00000115'",String.class)).isEqualTo("HELD");
+
+        // More than one page with only one listed row on page two. A changed total
+        // after the first pass resets the scanner without losing the discovered receipt.
+        String[] excluded=java.util.stream.IntStream.range(100,200)
+                .mapToObj(i->MarketTest.row("E",i,"")).toArray(String[]::new);
+        sample.replies.put("page1",page(1,100,101,excluded));
+        sample.replies.put("page2",page(2,100,101,MarketTest.row("N",16,"000016")));
+        sample.replies.put(MarketTest.receipt(16),document(MarketTest.receipt(16),"N"));
+        sample.calls.clear();
+        ListedFeed.cycle(market,new OpenDartClient(sample,ignored->{},4),clock);
+        assertThat(sample.calls).containsExactly("page1","page2","page1",MarketTest.receipt(16));
+        sample.replies.put("page2",page(2,100,102,MarketTest.row("N",16,"000016"),MarketTest.row("Y",17,"000017")));
+        sample.replies.put(MarketTest.receipt(17),document(MarketTest.receipt(17),"Y"));
+        ListedFeed.cycle(market,new OpenDartClient(sample,ignored->{},4),clock);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM dart_collection_item WHERE corp_code IN ('00000116','00000117') AND state='ACQUIRED'",Integer.class)).isEqualTo(2);
+        // The last request can fail transiently. A budget stop must not turn that receipt into HELD.
+        sample.replies.put("page1",page(1,100,2,MarketTest.row("N",18,"000018"),MarketTest.row("Y",19,"000019")));
+        sample.replies.put(MarketTest.receipt(18),document(MarketTest.receipt(18),"N"));
+        ListedFeed.cycle(market,new OpenDartClient(sample,ignored->{},4),clock);
+        assertThat(db.queryForObject("SELECT state FROM dart_collection_item WHERE corp_code='00000119'",String.class)).isEqualTo("PENDING");
+        sample.replies.put(MarketTest.receipt(19),document(MarketTest.receipt(19),"Y"));
+        ListedFeed.cycle(market,new OpenDartClient(sample,ignored->{},4),clock);
+        assertThat(db.queryForObject("SELECT state FROM dart_collection_item WHERE corp_code='00000119'",String.class)).isEqualTo("ACQUIRED");
+
+        // An append between pages must not restart the first pass at page one.
+        sample.replies.put("page1",page(1,100,101,excluded));
+        sample.replies.put("page2",page(2,100,201,excluded));
+        sample.replies.put("page3",page(3,100,201,MarketTest.row("K",20,"000020")));
+        sample.replies.put(MarketTest.receipt(20),document(MarketTest.receipt(20),"K"));
+        sample.calls.clear();
+        ListedFeed.cycle(market,new OpenDartClient(sample,ignored->{},4),clock);
+        assertThat(sample.calls).containsExactly("page1","page2","page3",MarketTest.receipt(20));
+        // The first server limit persists. Neither this job nor its next run fails.
+        sample.replies.put("page1","{\"status\":\"020\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        sample.calls.clear();
+        for (int cycle=0;cycle<2;cycle++)
+            ListedFeed.cycle(market,new OpenDartClient(sample,ignored->{},4),clock);
+        assertThat(sample.calls).containsExactly("page1");
     }
 }

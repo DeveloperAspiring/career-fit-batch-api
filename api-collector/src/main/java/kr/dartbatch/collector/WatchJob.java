@@ -23,19 +23,23 @@ import static kr.dartbatch.collector.CollectionHistory.*;
 @EnableBatchProcessing
 public class WatchJob {
     record Config(String corp, Path storage, LocalDate start, int seconds, int budget, String url,
-                  String user, String password, String key, String approval, Instant until) {
+                  String user, String password, String key, String approval, Instant until, int daily) {
         @Override public String toString() { return "WatchJob[" + corp + "]"; }
 
         static Config parse(Map<String,String> env) {
             require("opendart".equals(env.get("DART_COLLECTION_MODE")) && !env.containsKey("DART_RUN_ID")
                     && !env.containsKey("DART_VERIFIED_LINKS") && "A".equals(env.getOrDefault("DART_TYPE","A"))
                     && !env.containsKey("DART_FROM") && !env.containsKey("DART_TO"), "WATCH_MODE");
-            String corp = env.getOrDefault("DART_CORP_CODE","");
+            String mode = env.getOrDefault("DART_UNIVERSE","SINGLE");
+            require(mode.equals("SINGLE") || mode.equals("LISTED") && !env.containsKey("DART_CORP_CODE"),"WATCH_MODE");
+            String corp = mode.equals("LISTED") ? "LISTED" : env.getOrDefault("DART_CORP_CODE","");
+            require(mode.equals("LISTED") || corp.matches("[0-9]{8}"),"WATCH_CONFIG");
+            int daily = Integer.parseInt(env.getOrDefault("DART_DAILY_BUDGET","10000"));
             String db = env.getOrDefault("DART_DB_NAME","");
             int port = Integer.parseInt(env.getOrDefault("DART_DB_PORT","3306"));
             int seconds = Integer.parseInt(env.getOrDefault("DART_POLL_SECONDS","1800"));
             int budget = Integer.parseInt(env.getOrDefault("DART_CALL_BUDGET","100"));
-            require(corp.matches("[0-9]{8}") && db.matches("[A-Za-z0-9_]{1,64}") && port > 0 && port <= 65535
+            require(daily>0 && daily<=20000 && db.matches("[A-Za-z0-9_]{1,64}") && port > 0 && port <= 65535
                     && seconds >= 60 && seconds <= 86400 && budget >= 4 && budget <= 1000, "WATCH_CONFIG");
             for (String k : List.of("DART_STORAGE","DART_DB_USER","DART_DB_PASSWORD"))
                 require(!env.getOrDefault(k,"").isBlank(), "MISSING_CONFIG");
@@ -48,7 +52,7 @@ public class WatchJob {
                     env.containsKey("DART_WATCH_FROM") ? LocalDate.parse(env.get("DART_WATCH_FROM")) : null,
                     seconds, budget, "jdbc:mysql://127.0.0.1:" + port + "/" + db +
                     "?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&connectTimeout=5000&socketTimeout=30000",
-                    env.get("DART_DB_USER"), env.get("DART_DB_PASSWORD"), env.get("DART_API_KEY"), approval, until);
+                    env.get("DART_DB_USER"), env.get("DART_DB_PASSWORD"), env.get("DART_API_KEY"), approval, until, daily);
         }
     }
 
@@ -74,7 +78,8 @@ public class WatchJob {
                 var cfg = Config.parse(System.getenv());
                 var run = UUID.fromString((String) context.getStepContext().getJobParameters().get("runId"));
                 var api = new OpenDartClient(DartTransport.https(cfg.key()), CollectionJob::throttle, cfg.budget());
-                cycle(cfg, run, api, Clock.systemUTC());
+                if (cfg.corp().equals("LISTED")) ListedFeed.cycle(cfg,api,Clock.systemUTC());
+                else cycle(cfg, run, api, Clock.systemUTC());
             } catch (Exception error) {
                 String code = error instanceof DartFailure f ? f.code : error.getClass().getSimpleName();
                 System.err.println("WATCH RETRY " + code);

@@ -108,6 +108,42 @@ final class OpenDartClient {
         }
     }
 
+    record Listed(Notice notice, String market, String name, String stock) {}
+    record MarketPage(int total, int pages, List<Listed> rows) {}
+
+    int remaining() { return remaining; }
+    void limit(int cap) { remaining = Math.min(remaining,cap); }
+
+    MarketPage marketPage(LocalDate day, int page) {
+        require(page > 0, "INVALID_PAGE");
+        String date = BASIC.format(day);
+        var query = Map.of("bgn_de",date, "end_de",date, "pblntf_ty","A", "last_reprt_at","N",
+                "sort","date", "sort_mth","asc", "page_no",Integer.toString(page), "page_count","100");
+        var body = fetch(Endpoint.LIST,query,OpenDartClient::listResponse);
+        if ("013".equals(text(body,"status"))) {
+            require(page == 1 && (!body.has("list") || body.path("list").isArray() && body.path("list").isEmpty())
+                    && (!body.has("total_count") || count(body,"total_count")==0), "PAGE_DRIFT");
+            return new MarketPage(0,0,List.of());
+        }
+        int total = count(body,"total_count"), pages = count(body,"total_page");
+        var rows = body.path("list");
+        require(total>0 && total<=100000 && pages==Math.ceilDiv(total,100) && page<=pages
+                && count(body,"page_no")==page && count(body,"page_count")==100
+                && rows.isArray() && rows.size()==Math.min(100,total-100*(page-1)), "PAGE_DRIFT");
+        var result = new java.util.ArrayList<Listed>();
+        for (var row: rows) {
+            String market = text(row,"corp_cls");
+            if ("E".equals(market)) continue;
+            require(market.matches("[YKN]"), "UNKNOWN_MARKET");
+            String corp = text(row,"corp_code"), name = text(row,"corp_name").strip();
+            String stock = row.path("stock_code").asString("").strip();
+            require(!name.isBlank() && name.length()<=512, "INVALID_ISSUER");
+            var n = notice(row,new Scope(corp,day,day,"A"));
+            result.add(new Listed(n,market,name,stock));
+        }
+        return new MarketPage(total,pages,List.copyOf(result));
+    }
+
     interface PageObserver {
         void accept(int expected, int received);
     }

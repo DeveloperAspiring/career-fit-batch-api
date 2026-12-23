@@ -25,7 +25,9 @@ record WatchCatalog(JdbcTemplate db, WatchJob.Config config) {
     LocalDate lastDate() {
         String last = db.queryForObject("""
                 SELECT MAX(SUBSTRING_INDEX(SUBSTRING_INDEX(scope_ref,'/',3),'/',-1))
-                FROM dart_collection_batch WHERE state='COMPLETE' AND scope_ref LIKE ?
+                FROM dart_collection_batch b WHERE b.state='COMPLETE' AND b.scope_ref LIKE ?
+                AND NOT EXISTS (SELECT 1 FROM dart_collection_item i WHERE i.batch_id=b.id
+                    AND b.request_key=UNHEX(SHA2(CONCAT('listed/A/',i.receipt_no),256)))
                 """, String.class, "watch/" + config.corp() + "/%");
         return last == null ? null : LocalDate.parse(last);
     }
@@ -66,7 +68,7 @@ record WatchCatalog(JdbcTemplate db, WatchJob.Config config) {
         }
     }
 
-    private void block(OpenDartClient.Notice n) {
+    void block(OpenDartClient.Notice n) {
         boolean withdrawn = n.remarks().contains("철");
         if (!withdrawn && !n.remarks().contains("정")) return;
         db.update("""
@@ -76,7 +78,7 @@ record WatchCatalog(JdbcTemplate db, WatchJob.Config config) {
                 n.receipt(), n.corp());
     }
 
-    private void registerItem(long batchId, Batch batch, Item item) {
+    void registerItem(long batchId, Batch batch, Item item) {
         var n = item.notice;
         var change = CollectionHistory.classify(n.title());
         String kind = kind(n.title());
@@ -97,6 +99,7 @@ record WatchCatalog(JdbcTemplate db, WatchJob.Config config) {
             db.update("""
                     INSERT INTO dart_collection_item(batch_id,target_key,corp_code,receipt_no,attempted_at,state,reason_code)
                     VALUES(?,?,?,?,?,'HELD','METADATA_CONFLICT')
+                    ON DUPLICATE KEY UPDATE state='HELD',reason_code='METADATA_CONFLICT',next_retry_at=NULL
                     """,batchId,n.receipt(),n.corp(),n.receipt(),Timestamp.from(batch.startedAt));
             System.err.println("WATCH METADATA_CONFLICT receipt=" + n.receipt());
             return;
@@ -121,7 +124,7 @@ record WatchCatalog(JdbcTemplate db, WatchJob.Config config) {
         } else version = old.getFirst();
 
         boolean supported = !kind.equals("A") && change == Change.ORIGINAL && batch.issuer.stock()!=null
-                && batch.issuer.stock().matches("[0-9]{6}");
+                && batch.issuer.stock().matches("[0-9A-Z]{6}");
         // Preserve explicit holds, revocations and a newer pointer if a previous version reappears.
         if (fresh) {
             db.update("""
@@ -138,6 +141,9 @@ record WatchCatalog(JdbcTemplate db, WatchJob.Config config) {
                 INSERT INTO dart_collection_item(batch_id,target_key,corp_code,receipt_no,version_id,attempted_at,
                     acquired_at,response_code,state,archive_hash,rights_version)
                 SELECT ?,?,?,?,id,?,?,'000',?,UNHEX(?),rights_version FROM dart_document_version WHERE id=?
+                ON DUPLICATE KEY UPDATE version_id=VALUES(version_id),attempted_at=VALUES(attempted_at),
+                acquired_at=VALUES(acquired_at),response_code='000',state=VALUES(state),
+                archive_hash=VALUES(archive_hash),rights_version=VALUES(rights_version),reason_code=NULL,next_retry_at=NULL
                 """,batchId,n.receipt(),n.corp(),n.receipt(),Timestamp.from(item.attempts.isEmpty() ? batch.startedAt : item.attempts.getLast().attemptedAt()),
                 fresh ? Timestamp.from(item.acquiredAt) : null,fresh ? "ACQUIRED" : "REUSED",item.archiveHash,version);
     }

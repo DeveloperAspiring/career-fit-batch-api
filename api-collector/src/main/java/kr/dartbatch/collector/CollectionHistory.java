@@ -53,6 +53,7 @@ final class CollectionHistory {
         public boolean listed;
         public String failureCode;
         public List<String> failures = new ArrayList<>();
+        public Map<String, Notice> marks = new LinkedHashMap<>();
         public Map<String, Item> items = new LinkedHashMap<>();
     }
 

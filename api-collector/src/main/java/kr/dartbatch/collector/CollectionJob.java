@@ -98,7 +98,7 @@ public class CollectionJob {
         }
     }
 
-    private static void throttle(int attempt) {
+    static void throttle(int attempt) {
         try {
             Thread.sleep(400L + 1000L * (attempt - 1));
         } catch (InterruptedException ex) {

@@ -10,6 +10,9 @@ import org.springframework.context.annotation.Import;
 @Import(DiagnosticJob.class)
 public class CollectorApplication {
     public static void main(String[] args) {
+        if (java.util.Arrays.equals(args, new String[]{"--watch"})) {
+            System.exit(WatchJob.serve());
+        }
         Class<?> configuration = System.getenv("DART_COLLECTION_MODE") == null
                 ? CollectorApplication.class : CollectionJob.class;
         System.exit(Bootstrap.run(configuration, Bootstrap.Role.COLLECTOR, args));

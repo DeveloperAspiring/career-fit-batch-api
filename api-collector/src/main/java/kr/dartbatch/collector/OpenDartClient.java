@@ -32,7 +32,7 @@ final class OpenDartClient {
         }
     }
 
-    record Issuer(String name, String registryHash) {}
+    record Issuer(String name, String registryHash, String stock) {}
     record Notice(String corp, String receipt, LocalDate date, String title, String remarks) {}
     record Listing(int pages, List<Notice> notices) {}
     record Document(byte[] zip, String archiveHash, String contentHash) {}
@@ -62,7 +62,7 @@ final class OpenDartClient {
         return fetch(Endpoint.CORPORATIONS, Map.of(), bytes -> {
             checkArchive(bytes);
             byte[] xml = DartArchive.member(bytes, "CORPCODE.xml", 100);
-            return new Issuer(DartArchive.company(xml, scope.corp()), DartArchive.hash(bytes));
+            return DartArchive.issuer(xml, scope.corp(), DartArchive.hash(bytes));
         });
     }
 

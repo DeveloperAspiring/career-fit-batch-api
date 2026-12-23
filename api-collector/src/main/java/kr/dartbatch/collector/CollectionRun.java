@@ -118,7 +118,7 @@ final class CollectionRun {
             store.save(history);
         });
         var snapshot = index(first);
-        blockMarkedReports(history, snapshot);
+        blockMarkedReports(history, batch, snapshot);
         if (batch.listed) {
             var previous = new TreeMap<String, Notice>();
             batch.items.forEach((key, value) -> previous.put(key, value.notice));
@@ -153,15 +153,18 @@ final class CollectionRun {
         }
         var last = api.listings(scope, 100, (expected, received) -> {});
         var verified = index(last);
-        blockMarkedReports(history, verified);
+        blockMarkedReports(history, batch, verified);
         require(snapshot.equals(verified), "LIST_CHANGED");
         verifyObjects(batch);
     }
 
-    private void blockMarkedReports(CollectionHistory history, Map<String, Notice> snapshot) {
+    private void blockMarkedReports(CollectionHistory history, Batch batch, Map<String, Notice> snapshot) {
         snapshot.values().forEach(history::checkOwnership);
         boolean changed = false;
         for (var notice : snapshot.values()) {
+            if (notice.remarks().contains("철") || notice.remarks().contains("정")) {
+                batch.marks.merge(notice.receipt(), notice, (a,b) -> a.remarks().contains("철") ? a : b);
+            }
             Report existing = history.reports.get(notice.receipt());
             if (existing == null || existing.status != Status.VALID) continue;
             boolean withdrawal = notice.remarks().contains("철");

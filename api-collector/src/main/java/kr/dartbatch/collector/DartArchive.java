@@ -107,12 +107,17 @@ final class DartArchive {
     }
 
     static String company(byte[] xml, String expected) {
+        return issuer(xml, expected, "").name();
+    }
+
+    static OpenDartClient.Issuer issuer(byte[] xml, String expected, String registryHash) {
         return read(xml, reader -> {
-            String found = null;
+            OpenDartClient.Issuer found = null;
             while (reader.hasNext()) {
                 if (reader.next() != XMLStreamConstants.START_ELEMENT || !"list".equals(reader.getLocalName())) continue;
                 String code = null;
                 String name = null;
+                String stock = null;
                 while (reader.hasNext()) {
                     int event = reader.next();
                     if (event == XMLStreamConstants.END_ELEMENT && "list".equals(reader.getLocalName())) break;
@@ -122,7 +127,8 @@ final class DartArchive {
                             require(code == null, "INVALID_REGISTRY");
                             code = reader.getElementText().strip();
                         }
-                        case "corp_name" -> {
+                        case "stock_code" -> stock = reader.getElementText().strip();
+                            case "corp_name" -> {
                             require(name == null, "INVALID_REGISTRY");
                             name = reader.getElementText().strip();
                         }
@@ -131,7 +137,7 @@ final class DartArchive {
                 }
                 if (expected.equals(code)) {
                     require(found == null && name != null && !name.isBlank(), "AMBIGUOUS_ISSUER");
-                    found = name;
+                    found = new OpenDartClient.Issuer(name, registryHash, stock);
                 }
             }
             require(found != null, "UNKNOWN_ISSUER");
